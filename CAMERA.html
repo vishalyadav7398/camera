@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Camera Attendance System</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .video-container {
+            position: relative;
+            width: 100%;
+            max-width: 640px;
+            margin: 0 auto;
+        }
+        .face-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        .face-box {
+            position: absolute;
+            border: 2px solid #10B981;
+            border-radius: 4px;
+            background-color: rgba(16, 185, 129, 0.1);
+        }
+        .capture-animation {
+            animation: flash 0.5s;
+        }
+        @keyframes flash {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+    <div class="container mx-auto px-4 py-8">
+        <h1 class="text-3xl font-bold text-center text-gray-800 mb-8">Camera Attendance System</h1>
+        
+        <div class="bg-white rounded-lg shadow-md p-6 max-w-3xl mx-auto">
+            <!-- Status and instructions -->
+            <div class="mb-6">
+                <div id="status" class="text-center p-3 bg-blue-100 text-blue-800 rounded-md mb-4">
+                    Loading camera...
+                </div>
+                <p class="text-gray-600 text-sm mb-4">
+                    Position your face in the center of the frame. The system will automatically detect your face and mark your attendance.
+                </p>
+            </div>
+            
+            <!-- Camera view -->
+            <div class="video-container mb-6">
+                <video id="video" autoplay playsinline class="w-full h-auto rounded-lg shadow-md"></video>
+                <canvas id="canvas" class="hidden"></canvas>
+                <div id="face-overlay" class="face-overlay"></div>
+            </div>
+            
+            <!-- Controls -->
+            <div class="flex flex-col sm:flex-row gap-4 justify-center mb-6">
+                <button id="start-camera" class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    Start Camera
+                </button>
+                <button id="capture" class="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500" disabled>
+                    Capture Attendance
+                </button>
+                <button id="switch-camera" class="px-4 py-2 bg-gray-600 text-white rounded-md hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-500" disabled>
+                    Switch Camera
+                </button>
+            </div>
+            
+            <!-- Attendance records -->
+            <div class="bg-gray-50 rounded-lg p-4">
+                <h2 class="text-xl font-semibold text-gray-800 mb-4">Attendance Records</h2>
+                <div id="attendance-list" class="space-y-2">
+                    <div class="text-center text-gray-500 py-4">
+                        No attendance records yet
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            // Elements
+            const video = document.getElementById('video');
+            const canvas = document.getElementById('canvas');
+            const ctx = canvas.getContext('2d');
+            const faceOverlay = document.getElementById('face-overlay');
+            const status = document.getElementById('status');
+            const startCameraBtn = document.getElementById('start-camera');
+            const captureBtn = document.getElementById('capture');
+            const switchCameraBtn = document.getElementById('switch-camera');
+            const attendanceList = document.getElementById('attendance-list');
+            
+            // State
+            let stream = null;
+            let cameras = [];
+            let currentCameraIndex = 0;
+            let faceDetectionInterval = null;
+            let attendanceRecords = [];
+            
+            // Initialize
+            checkCameraSupport();
+            
+            // Event listeners
+            startCameraBtn.addEventListener('click', initCamera);
+            captureBtn.addEventListener('click', captureAttendance);
+            switchCameraBtn.addEventListener('click', switchCamera);
+            
+            // Check camera support
+            function checkCameraSupport() {
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    status.textContent = 'Your browser does not support camera access';
+                    status.className = 'text-center p-3 bg-red-100 text-red-800 rounded-md mb-4';
+                    startCameraBtn.disabled = true;
+                }
+            }
+            
+            // Initialize camera
+            async function initCamera() {
+                try {
+                    status.textContent = 'Accessing camera...';
+                    
+                    // Get available cameras
+                    const devices = await navigator.mediaDevices.enumerateDevices();
+                    cameras = devices.filter(device => device.kind === 'videoinput');
+                    
+                    if (cameras.length === 0) {
+                        throw new Error('No cameras found');
+                    }
+                    
+                    // Start with the first camera
+                    await startStream(cameras[currentCameraIndex].deviceId);
+                    
+                    status.textContent = 'Camera ready. Position your face in the center.';
+                    status.className = 'text-center p-3 bg-green-100 text-green-800 rounded-md mb-4';
+                    
+                    startCameraBtn.disabled = true;
+                    captureBtn.disabled = false;
+                    switchCameraBtn.disabled = cameras.length <= 1;
+                    
+                    // Start face detection simulation
+                    startFaceDetection();
+                    
+                } catch (error) {
+                    console.error('Error accessing camera:', error);
+                    status.textContent = `Error: ${error.message}`;
+                    status.className = 'text-center p-3 bg-red-100 text-red-800 rounded-md mb-4';
+                }
+            }
+            
+            // Start video stream
+            async function startStream(deviceId) {
+                // Stop existing stream
+                if (stream) {
+                    stream.getTracks().forEach(track => track.stop());
+                }
+                
+                const constraints = {
+                    video: deviceId ? { deviceId: { exact: deviceId } } : true
+                };
+                
+                stream = await navigator.mediaDevices.getUserMedia(constraints);
+                video.srcObject = stream;
+                
+                // Set canvas size to match video
+                video.addEventListener('loadedmetadata', function() {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                });
+            }
+            
+            // Switch between cameras
+            async function switchCamera() {
+                if (cameras.length <= 1) return;
+                
+                currentCameraIndex = (currentCameraIndex + 1) % cameras.length;
+                await startStream(cameras[currentCameraIndex].deviceId);
+                
+                // Restart face detection
+                if (faceDetectionInterval) {
+                    clearInterval(faceDetectionInterval);
+                }
+                startFaceDetection();
+            }
+            
+            // Simulate face detection (in a real app, you would use a proper face detection library)
+            function startFaceDetection() {
+                faceDetectionInterval = setInterval(() => {
+                    detectFaces();
+                }, 1000);
+            }
+            
+            // Simulate face detection
+            function detectFaces() {
+                // Clear previous face boxes
+                faceOverlay.innerHTML = '';
+                
+                // In a real application, you would use a face detection API or library here
+                // For this example, we'll simulate detection by drawing a box in the center
+                
+                const videoWidth = video.videoWidth;
+                const videoHeight = video.videoHeight;
+                
+                // Simulate a detected face in the center
+                const faceSize = Math.min(videoWidth, videoHeight) * 0.4;
+                const x = (videoWidth - faceSize) / 2;
+                const y = (videoHeight - faceSize) / 2;
+                
+                const faceBox = document.createElement('div');
+                faceBox.className = 'face-box';
+                faceBox.style.width = `${faceSize}px`;
+                faceBox.style.height = `${faceSize}px`;
+                faceBox.style.left = `${x}px`;
+                faceBox.style.top = `${y}px`;
+                
+                faceOverlay.appendChild(faceBox);
+            }
+            
+            // Capture attendance
+            function captureAttendance() {
+                // Add flash animation to video
+                video.classList.add('capture-animation');
+                setTimeout(() => {
+                    video.classList.remove('capture-animation');
+                }, 500);
+                
+                // Draw current frame to canvas
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                
+                // Get image data URL
+                const imageDataUrl = canvas.toDataURL('image/jpeg');
+                
+                // Create a new attendance record
+                const now = new Date();
+                const record = {
+                    id: Date.now(),
+                    timestamp: now.toISOString(),
+                    date: now.toLocaleDateString(),
+                    time: now.toLocaleTimeString(),
+                    image: imageDataUrl
+                };
+                
+                attendanceRecords.unshift(record);
+                updateAttendanceList();
+                
+                status.textContent = `Attendance recorded at ${record.time}`;
+                status.className = 'text-center p-3 bg-green-100 text-green-800 rounded-md mb-4';
+            }
+            
+            // Update attendance list UI
+            function updateAttendanceList() {
+                if (attendanceRecords.length === 0) {
+                    attendanceList.innerHTML = `
+                        <div class="text-center text-gray-500 py-4">
+                            No attendance records yet
+                        </div>
+                    `;
+                    return;
+                }
+                
+                attendanceList.innerHTML = '';
+                attendanceRecords.forEach(record => {
+                    const recordElement = document.createElement('div');
+                    recordElement.className = 'flex items-center justify-between p-3 bg-white rounded-md border border-gray-200';
+                    recordElement.innerHTML = `
+                        <div class="flex items-center">
+                            <img src="${record.image}" alt="Attendance capture for ${record.date} at ${record.time}" class="w-12 h-12 rounded-md object-cover mr-3">
+                            <div>
+                                <div class="font-medium">${record.date}</div>
+                                <div class="text-sm text-gray-500">${record.time}</div>
+                            </div>
+                        </div>
+                        <div class="text-green-600 font-medium">Present</div>
+                    `;
+                    attendanceList.appendChild(recordElement);
+                });
+            }
+            
+            // Clean up when leaving the page
+            window.addEventListener('beforeunload', () => {
+                if (stream) {
+                    stream.getTracks().forEach(track => track.stop());
+                }
+                if (faceDetectionInterval) {
+                    clearInterval(faceDetectionInterval);
+                }
+            });
+        });
+    </script>
+</body>
+</html>
